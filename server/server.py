@@ -2,6 +2,7 @@
 import argparse
 import json
 from os import nice
+from sqlite3 import Timestamp
 import sys
 from threading import Lock, Thread
 import time
@@ -20,7 +21,9 @@ class Blackboard():
     def get_content(self):
         with self.lock:
             cnt = self.content
-        return cnt
+            sort_orders = sorted(cnt.items(), key=lambda x: int(x[1][1]))
+            new_cnt = [ (x[0], x[1][0]) for x in sort_orders ]
+        return dict(new_cnt)
 
     def set_content(self, new_content):
         with self.lock:
@@ -30,15 +33,17 @@ class Blackboard():
     def set_element(self, element_id, new_element):
         with self.lock:
             if element_id in self.content.keys():
-                self.content[element_id] = new_element
+                timestamp = self.content[element_id][1]
+                self.content[element_id] = (new_element, timestamp)
         return
 
-    def add_element(self, new_content):
+    def add_element(self, new_element, svr_id, timestamp):
         with self.lock:
             element_id = 0
             while element_id >= 0:
-                if not (str(element_id) in self.content.keys()):
-                    self.content[str(element_id)] = new_content
+                uID = str(svr_id) + "." + str(element_id)
+                if not (uID in self.content.keys()):
+                    self.content[uID] = (new_element, timestamp)
                     break
                 element_id += 1
         return
@@ -68,7 +73,7 @@ class Server(Bottle):
         # we give access to the templates elements
         self.get('/templates/<filename:path>', callback=self.get_template)
         # You can have variables in the URI, here's an example
-        self.post('/board/<element_id:int>', callback=self.post_board_elem) # where post_board takes an argument (integer) called element_id
+        self.post('/board/<element_id>', callback=self.post_board_elem) # where post_board takes an argument (String) called element_id
 
 
     def do_parallel_task(self, method, args=None):
@@ -129,14 +134,18 @@ class Server(Bottle):
             print("Received: {}".format(board))
         except Exception as e:
             print("[ERROR] "+str(e))
-        key = list(dict(board).keys())[0]
+        keys = list(dict(board).keys())
+        key = keys[0]
         elem = board[key]
         if 'new' == key:
-            self.blackboard.add_element(elem)
+            svr_id = board[keys[1]]
+            timestamp = board[keys[2]]
+            self.blackboard.add_element(elem, svr_id, timestamp)
         elif 'del' == key:
             self.blackboard.del_element(elem)
         else:
-            self.blackboard.set_element(key, elem)
+            element_id = board[keys[1]]
+            self.blackboard.set_element(element_id, elem)
         
 
 
@@ -146,10 +155,10 @@ class Server(Bottle):
         board = dict()
         content = self.blackboard.get_content()
         if not content:
-            board['0'] = ""
+            board[''] = ""
         else:
             board = content
-        return template('blackboard/server/templates/index.tpl',
+        return template('server/templates/index.tpl',
                         board_title='Server {} ({})'.format(self.id,
                                                             self.ip),
                         board_dict=board.items(),
@@ -162,10 +171,10 @@ class Server(Bottle):
         board = dict()
         content = self.blackboard.get_content()
         if not content:
-            board['0'] = ""
+            board[''] = ""
         else:
             board = content
-        return template('blackboard/server/templates/blackboard.tpl',
+        return template('server/templates/blackboard.tpl',
                         board_title='Server {} ({})'.format(self.id,
                                                             self.ip),
                         board_dict=board.items())
@@ -173,22 +182,23 @@ class Server(Bottle):
 
     # post on ('/board')
     def post_board(self):
+        timestamp = int(round(time.time()*1000))
         try:
             # we read the POST form, and check for an element called 'entry'
             new_entry = request.forms.get('entry')
             print("Received: {}".format(new_entry))
         except Exception as e:
             print("[ERROR] "+str(e))
-        self.blackboard.add_element(new_entry)
+        self.blackboard.add_element(new_entry, self.id, timestamp)
         board = self.blackboard.get_content()
-        self.propagate_to_all_servers('/propagate', 'POST', {'new':new_entry})
-        return template('blackboard/server/templates/blackboard.tpl',
+        self.propagate_to_all_servers('/propagate', 'POST', {'new':new_entry, 'id':self.id, 'timestamp':timestamp})
+        return template('server/templates/blackboard.tpl',
                         board_title='Server {} ({})'.format(self.id,
                                                             self.ip),
                         board_dict=board.items())
 
 
-    # post on ('/board/<element_id:int>')
+    # post on ('/board/<element_id>')
     def post_board_elem(self, element_id):
         try:
             element_id = str(element_id)
@@ -203,7 +213,7 @@ class Server(Bottle):
             self.propagate_to_all_servers('/propagate', 'POST', {'del':element_id})
         else:
             self.blackboard.set_element(element_id, new_entry)
-            self.propagate_to_all_servers('/propagate', 'POST', {str(element_id):new_entry})
+            self.propagate_to_all_servers('/propagate', 'POST', {'mod':new_entry, 'id':str(element_id)})
 
         
     # post on ('/')
@@ -217,7 +227,7 @@ class Server(Bottle):
 
 
     def get_template(self, filename):
-        return static_file(filename, root='./blackboard/server/templates/')
+        return static_file(filename, root='./server/templates/')
         
 
 # ------------------------------------------------------------------------------------------------------

@@ -122,8 +122,8 @@ if __name__ == '__main__':
     parser.add_argument('--script',
                         nargs='?',
                         dest='pth_srv',
-                        default='blackboard/server/server.py',
-                        help='The relative path to your server implementation. Default is ./blackboard/server/server.py')
+                        default='server/server.py',
+                        help='The relative path to your server implementation. Default is ./server/server.py')
     args = parser.parse_args()
     nb_of_servers =int(args.nb_srv)
     server_path = args.pth_srv
