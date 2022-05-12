@@ -2,6 +2,7 @@
 import argparse
 import json
 from os import nice
+from random import randint, random
 from sqlite3 import Timestamp
 import sys
 from threading import Lock, Thread
@@ -57,12 +58,20 @@ class Blackboard():
 # ------------------------------------------------------------------------------------------------------
 class Server(Bottle):
 
-    def __init__(self, ID, IP, servers_list):
+    def __init__(self, ID, IP, servers_list, random_num):
         super(Server, self).__init__()
         self.blackboard = Blackboard()
         self.id = int(ID)
         self.ip = str(IP)
         self.servers_list = servers_list
+        self.random_num = random_num
+        self.is_leader = False
+        # Set board title used by template()
+        self.board_title = 'Server {} ({}) - {} ({})'.format(self.id,
+                                                            self.ip,
+                                                            self.parse_is_leader(),
+                                                            self.random_num
+                                                            )
         # list all REST URIs
         # if you add new URIs to the server, you need to add them here
         self.route('/', callback=self.index)
@@ -74,7 +83,26 @@ class Server(Bottle):
         self.get('/templates/<filename:path>', callback=self.get_template)
         # You can have variables in the URI, here's an example
         self.post('/board/<element_id>', callback=self.post_board_elem) # where post_board takes an argument (String) called element_id
+        
+        # Start first election in parallel with delay
+        self.do_parallel_task_after_delay(5, self.start_election, args=(1,1))
+    
+    def parse_is_leader(self):
+        if self.is_leader:
+            return "Leader"
+        else:
+            return "Worker"
 
+    def start_election(self, a, b):
+        election_massage = dict()
+        election_massage[0] = 'election'
+        election_massage[self.id] = self.random_num
+        next_svr_index = self.servers_list.index(self.ip) + 1
+        try: 
+            next_svr_ip = self.servers_list[next_svr_index]
+        except:
+            next_svr_ip = self.servers_list[0]
+        #self.contact_another_server(next_svr_ip, TODO, 'POST', election_massage)
 
     def do_parallel_task(self, method, args=None):
         # create a thread running a new task
@@ -159,8 +187,7 @@ class Server(Bottle):
         else:
             board = content
         return template('server/templates/index.tpl',
-                        board_title='Server {} ({})'.format(self.id,
-                                                            self.ip),
+                        board_title=self.board_title,
                         board_dict=board.items(),
                         members_name_string='Lorenz Tiedemann & Atakan Kara')
 
@@ -175,8 +202,7 @@ class Server(Bottle):
         else:
             board = content
         return template('server/templates/blackboard.tpl',
-                        board_title='Server {} ({})'.format(self.id,
-                                                            self.ip),
+                        board_title=self.board_title,
                         board_dict=board.items())
 
 
@@ -193,8 +219,7 @@ class Server(Bottle):
         board = self.blackboard.get_content()
         self.propagate_to_all_servers('/propagate', 'POST', {'new':new_entry, 'id':self.id, 'timestamp':timestamp})
         return template('server/templates/blackboard.tpl',
-                        board_title='Server {} ({})'.format(self.id,
-                                                            self.ip),
+                        board_title=self.board_title,
                         board_dict=board.items())
 
 
@@ -249,11 +274,13 @@ def main():
     server_id = args.id
     server_ip = "10.1.0.{}".format(server_id)
     servers_list = args.srv_list.split(",")
+    random_num = randint(0,20)
 
     try:
         server = Server(server_id,
                         server_ip,
-                        servers_list)
+                        servers_list,
+                        random_num)
         bottle.run(server,
                    host=server_ip,
                    port=PORT)
