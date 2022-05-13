@@ -1,6 +1,7 @@
 # coding=utf-8
 import argparse
 import json
+import math
 from os import nice
 from random import randint, random
 from sqlite3 import Timestamp
@@ -11,6 +12,7 @@ import traceback
 import bottle
 from bottle import Bottle, request, template, run, static_file
 import requests
+from paste import httpserver
 # ------------------------------------------------------------------------------------------------------
 
 class Blackboard():
@@ -22,9 +24,7 @@ class Blackboard():
     def get_content(self):
         with self.lock:
             cnt = self.content
-            sort_orders = sorted(cnt.items(), key=lambda x: int(x[1][1]))
-            new_cnt = [ (x[0], x[1][0]) for x in sort_orders ]
-        return dict(new_cnt)
+        return dict(cnt)
 
     def set_content(self, new_content):
         with self.lock:
@@ -34,19 +34,12 @@ class Blackboard():
     def set_element(self, element_id, new_element):
         with self.lock:
             if element_id in self.content.keys():
-                timestamp = self.content[element_id][1]
-                self.content[element_id] = (new_element, timestamp)
+                self.content[element_id] = new_element
         return
 
-    def add_element(self, new_element, svr_id, timestamp):
+    def add_element(self, new_element, uID):
         with self.lock:
-            element_id = 0
-            while element_id >= 0:
-                uID = str(svr_id) + "." + str(element_id)
-                if not (uID in self.content.keys()):
-                    self.content[uID] = (new_element, timestamp)
-                    break
-                element_id += 1
+            self.content[uID] = new_element
         return
 
     def del_element(self, element_id):
@@ -66,6 +59,8 @@ class Server(Bottle):
         self.servers_list = servers_list
         self.random_num = random_num
         self.is_leader = False
+        self.curr_leader = -1
+        self.logical_clock = 0
         # Set board title used by template()
         self.board_title = 'Server {} ({}) - {} ({})'.format(self.id,
                                                             self.ip,
@@ -83,9 +78,10 @@ class Server(Bottle):
         self.get('/templates/<filename:path>', callback=self.get_template)
         # You can have variables in the URI, here's an example
         self.post('/board/<element_id>', callback=self.post_board_elem) # where post_board takes an argument (String) called element_id
-        
-        # Start first election in parallel with delay
-        self.do_parallel_task_after_delay(5, self.start_election, args=(1,1))
+        self.post('/election', callback=self.post_election)
+        # Start first election in parallel with delay if the server id is a potent of 2
+        if math.log2(self.id).is_integer():
+            self.do_parallel_task_after_delay(1, self.start_election)
     
     def parse_is_leader(self):
         if self.is_leader:
@@ -93,16 +89,72 @@ class Server(Bottle):
         else:
             return "Worker"
 
-    def start_election(self, a, b):
-        election_massage = dict()
-        election_massage[0] = 'election'
-        election_massage[self.id] = self.random_num
-        next_svr_index = self.servers_list.index(self.ip) + 1
+    def register_and_propagate(self, massage, i=1):
+        if massage['0'] == 'election':
+            print("Server {} has inserted his value {}".format(self.id, self.random_num))
+            massage[str(self.id)] = str(self.random_num)
+        next_svr_index = (self.servers_list.index(self.ip) + i) % 9
         try: 
             next_svr_ip = self.servers_list[next_svr_index]
         except:
             next_svr_ip = self.servers_list[0]
-        #self.contact_another_server(next_svr_ip, TODO, 'POST', election_massage)
+        print("Contacting Server: {}".format(next_svr_ip))
+        success = self.contact_another_server(next_svr_ip, '/election', 'POST', massage)
+        if not(success):
+            print("Server {} was not reachable".format(next_svr_ip))
+            self.register_and_propagate(massage, i+1)
+
+    def start_election(self):
+        print("Started election on Server: {}".format(self.id))
+        election_massage = dict()
+        election_massage['0'] = 'election'
+        self.register_and_propagate(election_massage)
+
+    # post on ('/election')
+    def post_election(self):
+        try:
+            massage = dict(request.forms)
+            print("Received election massage: {}".format(massage))
+        except Exception as e:
+            print("[ERROR] "+str(e))
+        if massage['0'] == 'election':
+            registered_ids = list(massage.keys())
+            # If the id of the current server is not in the election massage
+            # register and propagate it
+            if not(str(self.id) in registered_ids):
+                self.register_and_propagate(massage)
+            else:
+                curr_highest_id = -1
+                curr_highest_score = -1
+                for id in registered_ids:
+                    if id == '0': continue
+                    curr_score = int(massage[id])
+                    if curr_score >= curr_highest_score:
+                        curr_highest_id = int(id)
+                        curr_highest_score = curr_score
+                print("Highscorer is {} with {}".format(curr_highest_id, curr_highest_score))
+                coordination_massage = dict()
+                coordination_massage['0'] = 'coordination'
+                coordination_massage[str(curr_highest_id)] = str(curr_highest_score)
+                coordination_massage['-1'] = str(self.id)
+                self.register_and_propagate(coordination_massage)
+        else:
+            keys = list(dict(massage).keys())
+            coordinator = '-1'
+            for key in keys:
+                if key == '0': continue
+                elif key == '-1':
+                    election_starter = massage[key]
+                else:
+                    coordinator = key
+            if coordinator == str(self.id):
+                self.is_leader = True
+            self.curr_leader = int(coordinator)
+            if election_starter == str(self.id):
+                print("ELECTION SUCCESSFULLY FINISHED. SERVER {} IS LEADER!".format(self.curr_leader))
+                return
+            print("Propagating, that Server {} will be the new leader".format(self.curr_leader))
+            self.register_and_propagate(massage)
 
     def do_parallel_task(self, method, args=None):
         # create a thread running a new task
@@ -126,7 +178,7 @@ class Server(Bottle):
 
     def _wrapper_delay_and_execute(self, delay, method, args):
         time.sleep(delay) # in sec
-        method(*args)
+        method()
 
 
     def contact_another_server(self, srv_ip, URI, req='POST', params_dict=None):
@@ -151,34 +203,48 @@ class Server(Bottle):
         for srv_ip in self.servers_list:
             if srv_ip != self.ip: # don't propagate to yourself
                 success = self.do_parallel_task(self.contact_another_server, args=(srv_ip, URI, req, params_dict))
-                # if not success:
-                    # print("[WARNING ]Could not contact server {}".format(srv_ip))
+                #if not success:
+                    #print("[WARNING ]Could not contact server {}".format(srv_ip))
+
+
+    def propagate_to_leader(self, URI, req='POST', params_dict=None):
+        leader_ip = '10.1.0.{}'.format(self.curr_leader)
+        success = self.contact_another_server(leader_ip, URI, req, params_dict)
+        if not success:
+            print("[WARNING ]Could not contact leader server {}".format(self.curr_leader))
+            self.do_parallel_task_after_delay(0, self.start_election)
 
 
     # post on ('/propagate')
     def post_propagate(self):
         try:
-            board = request.forms
-            print("Received: {}".format(board))
+            dictt = request.forms
+            print("Received: {}".format(dictt))
         except Exception as e:
             print("[ERROR] "+str(e))
-        keys = list(dict(board).keys())
-        key = keys[0]
-        elem = board[key]
-        if 'new' == key:
-            svr_id = board[keys[1]]
-            timestamp = board[keys[2]]
-            self.blackboard.add_element(elem, svr_id, timestamp)
-        elif 'del' == key:
-            self.blackboard.del_element(elem)
+        if self.is_leader:
+            keys = list(dict(dictt).keys())
+            operation_id = keys[0]
+            elem = dictt[operation_id]
+            if operation_id == 'del':
+                self.blackboard.del_element(elem)
+            elif operation_id == 'mod':
+                elem_id = dictt[keys[1]]
+                self.blackboard.set_element(elem_id, elem)
+            else:
+                elem_id = keys[0]
+                self.blackboard.add_element(elem, elem_id)
+            board = self.blackboard.get_content()
+            self.propagate_to_all_servers('/propagate', 'POST', board)
         else:
-            element_id = board[keys[1]]
-            self.blackboard.set_element(element_id, elem)
+            self.blackboard.set_content(dictt)
         
 
 
     # route to ('/')
     def index(self):
+        if self.is_leader:
+            print("I am the King!")
         # we must transform the blackboard as a dict for compatiobility reasons
         board = dict()
         content = self.blackboard.get_content()
@@ -194,6 +260,8 @@ class Server(Bottle):
 
     # get on ('/board')
     def get_board(self):
+        if self.is_leader:
+            print("I am the King!")
         # we must transform the blackboard as a dict for compatibility reasons
         board = dict()
         content = self.blackboard.get_content()
@@ -208,19 +276,24 @@ class Server(Bottle):
 
     # post on ('/board')
     def post_board(self):
-        timestamp = int(round(time.time()*1000))
         try:
             # we read the POST form, and check for an element called 'entry'
             new_entry = request.forms.get('entry')
             print("Received: {}".format(new_entry))
         except Exception as e:
             print("[ERROR] "+str(e))
-        self.blackboard.add_element(new_entry, self.id, timestamp)
-        board = self.blackboard.get_content()
-        self.propagate_to_all_servers('/propagate', 'POST', {'new':new_entry, 'id':self.id, 'timestamp':timestamp})
-        return template('server/templates/blackboard.tpl',
+        elem_id = "{}.{}".format(self.id, self.logical_clock)
+        self.logical_clock += 1
+        if self.is_leader:
+            self.blackboard.add_element(new_entry, elem_id)
+            board = self.blackboard.get_content()
+            self.propagate_to_all_servers('/propagate', 'POST', board)
+            return template('server/templates/blackboard.tpl',
                         board_title=self.board_title,
                         board_dict=board.items())
+        else:
+            self.propagate_to_leader('/propagate', 'POST', {elem_id:new_entry})
+        
 
 
     # post on ('/board/<element_id>')
@@ -234,11 +307,19 @@ class Server(Bottle):
         except Exception as e:
             print("[ERROR] "+str(e))
         if delete:
-            self.blackboard.del_element(element_id)
-            self.propagate_to_all_servers('/propagate', 'POST', {'del':element_id})
+            if self.is_leader:
+                self.blackboard.del_element(element_id)
+                board = self.blackboard.get_content()
+                self.propagate_to_all_servers('/propagate', 'POST', board)
+            else:
+                self.propagate_to_leader('/propagate', 'POST', {'del':element_id})
         else:
-            self.blackboard.set_element(element_id, new_entry)
-            self.propagate_to_all_servers('/propagate', 'POST', {'mod':new_entry, 'id':str(element_id)})
+            if self.is_leader:
+                self.blackboard.set_element(element_id, new_entry)
+                board = self.blackboard.get_content()
+                self.propagate_to_all_servers('/propagate', 'POST', board)
+            else:
+                self.propagate_to_leader('/propagate', 'POST', {'mod':new_entry, 'id':element_id})
 
         
     # post on ('/')
@@ -282,6 +363,7 @@ def main():
                         servers_list,
                         random_num)
         bottle.run(server,
+                   server='paste',
                    host=server_ip,
                    port=PORT)
     except Exception as e:
