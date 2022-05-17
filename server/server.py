@@ -21,6 +21,12 @@ class Blackboard():
         self.content = dict()
         self.lock = Lock() # use lock when you modify the content
 
+    def get_inverted_content(self):
+        with self.lock:
+            cnt = self.content
+            cnt = dict(list(cnt.items())[::-1])
+        return cnt
+
     def get_content(self):
         with self.lock:
             cnt = self.content
@@ -61,6 +67,7 @@ class Server(Bottle):
         self.is_leader = False
         self.curr_leader = -1
         self.logical_clock = 0
+        self.queue = list(dict())
         # Set board title used by template()
         self.board_title = 'Server {} ({}) - {} ({})'.format(self.id,
                                                             self.ip,
@@ -203,16 +210,21 @@ class Server(Bottle):
         for srv_ip in self.servers_list:
             if srv_ip != self.ip: # don't propagate to yourself
                 success = self.do_parallel_task(self.contact_another_server, args=(srv_ip, URI, req, params_dict))
-                #if not success:
-                    #print("[WARNING ]Could not contact server {}".format(srv_ip))
+                if not success:
+                    print("[WARNING ]Could not contact server {}".format(srv_ip))
 
 
     def propagate_to_leader(self, URI, req='POST', params_dict=None):
         leader_ip = '10.1.0.{}'.format(self.curr_leader)
-        success = self.contact_another_server(leader_ip, URI, req, params_dict)
-        if not success:
-            print("[WARNING ]Could not contact leader server {}".format(self.curr_leader))
-            self.do_parallel_task_after_delay(0, self.start_election)
+        self.queue.append(params_dict)
+        for que in self.queue:
+            success = self.contact_another_server(leader_ip, URI, req, que)
+            if not success:
+                print("[WARNING ]Could not contact leader server {}".format(self.curr_leader))
+                self.do_parallel_task_after_delay(0, self.start_election)
+        if success:
+            self.queue = list(dict())
+                
 
 
     # post on ('/propagate')
@@ -247,7 +259,7 @@ class Server(Bottle):
             print("I am the King!")
         # we must transform the blackboard as a dict for compatiobility reasons
         board = dict()
-        content = self.blackboard.get_content()
+        content = self.blackboard.get_inverted_content()
         if not content:
             board[''] = ""
         else:
@@ -264,7 +276,7 @@ class Server(Bottle):
             print("I am the King!")
         # we must transform the blackboard as a dict for compatibility reasons
         board = dict()
-        content = self.blackboard.get_content()
+        content = self.blackboard.get_inverted_content()
         if not content:
             board[''] = ""
         else:
