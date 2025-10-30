@@ -1,92 +1,124 @@
-# blackboard
+# Distributed Blackboard (Messaging System)
 
+This repository contains a distributed blackboard implementation and a Mininet topology to run multiple server instances that form a replicated blackboard with leader election and propagation.
 
+## Contents
 
-## Getting started
+- `server/` – server implementation and helper lab scripts.
+  - `server.py` – main Bottle-based server implementing a distributed blackboard with leader election and propagation.
+  - `lab1task1.py`, `lab1task2.py`, `lab1task3sce1.py`, `lab1task3sce2.py` – simple test clients / scenarios that post messages to servers.
+  - `templates/` – HTML templates and static assets used by the web UI.
+- `start_topology.py` – Mininet script that creates a simulated network and launches multiple server instances in xterms.
+- `README.md` – this file.
 
-To make it easy for you to get started with GitLab, here's a list of recommended next steps.
+## Quick overview
 
-Already a pro? Just edit this README.md and make it your own. Want to make it easy? [Use the template at the bottom](#editing-this-readme)!
+The project is a distributed replicated blackboard. Servers (hosts) run a Bottle web server and expose endpoints to post, modify and propagate board entries. A simple leader election (propagated ring-style) chooses a leader that coordinates writes and propagates the current board to other servers.
 
-## Add your files
+Key REST endpoints (on each server):
+- `GET /` – HTML UI (index)
+- `GET /board` – HTML rendering of the board
+- `POST /board` – add a new entry (form field `entry`)
+- `POST /board/<element_id>` – modify or delete an entry (form uses `entry` and `delete`)
+- `POST /propagate` – used between servers to propagate full board state
+- `POST /election` – leader election protocol messages
 
-- [ ] [Create](https://docs.gitlab.com/ee/user/project/repository/web_editor.html#create-a-file) or [upload](https://docs.gitlab.com/ee/user/project/repository/web_editor.html#upload-a-file) files
-- [ ] [Add files using the command line](https://docs.gitlab.com/ee/gitlab-basics/add-file.html#add-a-file-using-the-command-line) or push an existing Git repository with the following command:
+Server defaults:
+- Binds to IP `10.1.0.<id>` and port `80`.
+- Launch with `--id` and `--servers` to set the server id and list of servers in the network.
+
+## Prerequisites
+
+- Python 3.7+ (python3)
+- pip
+- On Linux (recommended) for `start_topology.py`: Mininet (and X11) to open xterms.
+
+Python dependencies (install in your virtualenv):
+
+```bash
+python3 -m pip install --user bottle paste requests
+```
+
+Notes on Mininet and Windows:
+- Mininet is Linux-native and not supported on plain Windows. To run `start_topology.py` you should use a Linux environment. Recommended approaches on Windows:
+  - Use WSL2 (Ubuntu) with X server configured (e.g. VcXsrv) and install Mininet there.
+  - Or use a Linux VM with GUI and Mininet installed.
+- Installing Mininet: prefer your Linux distro packages; for Ubuntu the Mininet project has install scripts. See: http://mininet.org/download/ and the Mininet docs.
+
+## Running the server (single instance)
+
+1. Install Python dependencies as above.
+2. Start a server instance (needs privileges to bind port 80; you can run with sudo or change the code to use a different port):
+
+```bash
+# run as root / with sudo (or run inside Mininet where IPs are available)
+python3 server/server.py --id 1 --servers 10.1.0.1,10.1.0.2,10.1.0.3
+```
+
+3. Visit the server UI in a browser (if reachable):
 
 ```
-cd existing_repo
-git remote add origin https://git.informatik.uni-kiel.de/stu216493/blackboard.git
-git branch -M main
-git push -uf origin main
+http://10.1.0.1/
 ```
 
-## Integrate with your tools
+If running outside Mininet on localhost you will need to adapt the server IP and server list or use `/etc/hosts` entries and appropriate routing.
 
-- [ ] [Set up project integrations](https://git.informatik.uni-kiel.de/stu216493/blackboard/-/settings/integrations)
+## Running the full topology (Mininet)
 
-## Collaborate with your team
+This script launches a Mininet topology, opens xterms for each server and runs the server script inside the simulated hosts.
 
-- [ ] [Invite team members and collaborators](https://docs.gitlab.com/ee/user/project/members/)
-- [ ] [Create a new merge request](https://docs.gitlab.com/ee/user/project/merge_requests/creating_merge_requests.html)
-- [ ] [Automatically close issues from merge requests](https://docs.gitlab.com/ee/user/project/issues/managing_issues.html#closing-issues-automatically)
-- [ ] [Enable merge request approvals](https://docs.gitlab.com/ee/user/project/merge_requests/approvals/)
-- [ ] [Automatically merge when pipeline succeeds](https://docs.gitlab.com/ee/user/project/merge_requests/merge_when_pipeline_succeeds.html)
+1. Ensure Mininet is installed and accessible in your Linux environment.
+2. Run:
 
-## Test and Deploy
+```bash
+# default runs 8 servers and launches xterms with each server
+python3 start_topology.py --nb-servers 8 --script server/server.py
+```
 
-Use the built-in continuous integration in GitLab.
+3. Mininet will open xterms and start the servers. Use the Mininet CLI (opened automatically) to inspect hosts and the network. Once servers are up, you can point a browser (from the Mininet host or via the NAT) to the server IPs (e.g. `http://10.1.0.1/`).
 
-- [ ] [Get started with GitLab CI/CD](https://docs.gitlab.com/ee/ci/quick_start/index.html)
-- [ ] [Analyze your code for known vulnerabilities with Static Application Security Testing(SAST)](https://docs.gitlab.com/ee/user/application_security/sast/)
-- [ ] [Deploy to Kubernetes, Amazon EC2, or Amazon ECS using Auto Deploy](https://docs.gitlab.com/ee/topics/autodevops/requirements.html)
-- [ ] [Use pull-based deployments for improved Kubernetes management](https://docs.gitlab.com/ee/user/clusters/agent/)
-- [ ] [Set up protected environments](https://docs.gitlab.com/ee/ci/environments/protected_environments.html)
+Important: Mininet's `makeTerm` opens xterm windows. If running under WSL, you must have an X server running on Windows and X11 forwarding configured.
 
-***
+## Running lab test scripts
 
-# Editing this README
+Once servers are running (either in Mininet or manually started), you can run the helper test scripts in `server/` to generate load and test behavior:
 
-When you're ready to make this README your own, just edit this file and use the handy template below (or feel free to structure it however you want - this is just a starting point!).  Thank you to [makeareadme.com](https://www.makeareadme.com/) for this template.
+```bash
+python3 server/lab1task1.py
+python3 server/lab1task2.py
+python3 server/lab1task3sce1.py
+python3 server/lab1task3sce2.py
+```
 
-## Suggestions for a good README
-Every project is different, so consider which of these sections apply to yours. The sections used in the template are suggestions for most open source projects. Also keep in mind that while a README can be too long and detailed, too long is better than too short. If you think your README is too long, consider utilizing another form of documentation rather than cutting out information.
+These use `requests` to send POSTs to `http://10.1.0.X:80/board` and assume the servers are available at those IPs.
 
-## Name
-Choose a self-explaining name for your project.
+## Project structure
 
-## Description
-Let people know what your project can do specifically. Provide context and add a link to any reference visitors might be unfamiliar with. A list of Features or a Background subsection can also be added here. If there are alternatives to your project, this is a good place to list differentiating factors.
+- `server/server.py` — main server and protocol
+- `start_topology.py` — Mininet-based topology launcher
+- `server/templates/` — HTML templates, static css/js used by the UI
+- `server/lab1task*.py` — small client/test scripts used in the lab exercises
 
-## Badges
-On some READMEs, you may see small images that convey metadata, such as whether or not all the tests are passing for the project. You can use Shields to add some to your README. Many services also have instructions for adding a badge.
+## Design notes
 
-## Visuals
-Depending on what you are making, it can be a good idea to include screenshots or even a video (you'll frequently see GIFs rather than actual videos). Tools like ttygif can help, but check out Asciinema for a more sophisticated method.
+- Inputs: HTTP POST/GET requests from clients and other servers.
+- Outputs: HTML pages for UI, HTTP responses and propagation messages to other servers.
+- Success criteria: server accepts writes, a leader is elected and writes are propagated to all servers.
+- Error modes: unreachable servers cause retries; leader election is re-triggered when leader can't be reached.
 
-## Installation
-Within a particular ecosystem, there may be a common way of installing things, such as using Yarn, NuGet, or Homebrew. However, consider the possibility that whoever is reading your README is a novice and would like more guidance. Listing specific steps helps remove ambiguity and gets people to using your project as quickly as possible. If it only runs in a specific context like a particular programming language version or operating system or has dependencies that have to be installed manually, also add a Requirements subsection.
+Edge cases to be aware of:
+- Port 80 requires elevated privileges — use sudo or run inside Mininet where ports are virtualized.
+- Running on Windows without Mininet: use WSL2 or a Linux VM.
+- Network partitions in Mininet may cause retries/elections — that's part of the lab.
 
-## Usage
-Use examples liberally, and show the expected output if you can. It's helpful to have inline the smallest example of usage that you can demonstrate, while providing links to more sophisticated examples if they are too long to reasonably include in the README.
+## Troubleshooting
 
-## Support
-Tell people where they can go to for help. It can be any combination of an issue tracker, a chat room, an email address, etc.
+- Bind errors on port 80: run with sudo or modify `server.py` to use a higher port for development (e.g., 8080).
+- Cannot run `start_topology.py` on Windows: Mininet isn't supported on plain Windows — use WSL2 or a Linux VM.
+- Xterm windows not showing: ensure an X server is running (VcXsrv or Xming) and your DISPLAY is configured.
 
-## Roadmap
-If you have ideas for releases in the future, it is a good idea to list them in the README.
+## Development tips
 
-## Contributing
-State if you are open to contributions and what your requirements are for accepting them.
+- To test locally without Mininet, you can run multiple server processes on different ports/IPs by editing `server.py` (change `PORT` and `server_ip`) or by running them in Docker containers with the 10.1.0.0/24 network.
+- The templates are standard Bottle templates located in `server/templates/`.
 
-For people who want to make changes to your project, it's helpful to have some documentation on how to get started. Perhaps there is a script that they should run or some environment variables that they need to set. Make these steps explicit. These instructions could also be useful to your future self.
-
-You can also document commands to lint the code or run tests. These steps help to ensure high code quality and reduce the likelihood that the changes inadvertently break something. Having instructions for running tests is especially helpful if it requires external setup, such as starting a Selenium server for testing in a browser.
-
-## Authors and acknowledgment
-Show your appreciation to those who have contributed to the project.
-
-## License
-For open source projects, say how it is licensed.
-
-## Project status
-If you have run out of energy or time for your project, put a note at the top of the README saying that development has slowed down or stopped completely. Someone may choose to fork your project or volunteer to step in as a maintainer or owner, allowing your project to keep going. You can also make an explicit request for maintainers.
